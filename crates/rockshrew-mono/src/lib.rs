@@ -121,6 +121,9 @@ pub struct Args {
     pub label: Option<String>,
     #[arg(long)]
     pub exit_at: Option<u32>,
+    /// Stop indexing at this block height but keep RPC server running
+    #[arg(long, env = "STOP_AT")]
+    pub stop_at: Option<u32>,
     #[arg(long)]
     pub pipeline_size: Option<usize>,
     #[arg(long)]
@@ -339,11 +342,39 @@ where
         let sync_engine_clone = sync_engine_arc.clone();
         let block_sender_clone = block_sender.clone();
         let exit_at = args.exit_at;
+        let stop_at = args.stop_at;
 
         async move {
             info!("Block fetcher task started.");
+            let mut stopped = false;
             loop {
+                // If stopped, just keep the task alive without fetching new blocks
+                if stopped {
+                    tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+                    continue;
+                }
+
                 let engine = sync_engine_clone.read().await;
+
+                // Check stop_at - stop fetching but keep task alive
+                if let Some(stop_height) = stop_at {
+                    let current_indexed_height = match engine.get_height().await {
+                        Ok(h) => h,
+                        Err(e) => {
+                            error!("Failed to get current indexed height: {}", e);
+                            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                            continue;
+                        }
+                    };
+                    if current_indexed_height >= stop_height {
+                        info!("Fetcher reached stop-at block {}, stopping indexer but keeping RPC server running", stop_height);
+                        stopped = true;
+                        drop(engine);
+                        continue;
+                    }
+                }
+
+                // Check exit_at - exit the task completely
                 if let Some(exit_at) = exit_at {
                     let current_indexed_height = match engine.get_height().await {
                     Ok(h) => h,
